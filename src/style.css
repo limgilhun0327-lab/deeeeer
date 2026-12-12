@@ -46,6 +46,7 @@ button { border: 0; cursor: pointer; }
   content: "";
   position: absolute;
   inset: 0;
+  pointer-events: none;
   opacity: .12;
   background-image: linear-gradient(30deg, #b7cba4 1px, transparent 1px);
   background-size: 38px 38px;
