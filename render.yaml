@@ -1,8 +1,10 @@
 services:
   - type: web
-    name: moonwood-survival
+    name: deeeeer-3d-game
     runtime: node
     plan: free
-    buildCommand: npm ci && npm run build
+    buildCommand: npm install && npm run build
     startCommand: npm start
-    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
