@@ -49,6 +49,10 @@ app.innerHTML = `
       <button id="ability-button" class="mobile-action ability">능력</button>
       <button id="attack-button" class="mobile-action attack">공격</button>
     </div>
+    <div id="orientation-prompt" class="orientation-prompt hidden">
+      <span>가로 화면으로 플레이하세요</span>
+      <button id="rotate-button" class="secondary">가로 모드 적용</button>
+    </div>
   </div>
   <div id="menu" class="screen">
     <div class="menu-card">
@@ -220,8 +224,10 @@ const self = { x: 0, z: 0, y: terrainHeight(0, 0), yaw: 0 };
 let selfMesh = null;
 
 function showScreen(id) {
+  state.screen = id.slice(1);
   for (const el of document.querySelectorAll('.screen')) el.classList.add('hidden');
   document.querySelector(id)?.classList.remove('hidden');
+  updateOrientationPrompt();
 }
 function statusMessage(text, duration = 1800) {
   const el = document.querySelector('#status-message');
@@ -251,8 +257,10 @@ document.querySelector('#join-button').addEventListener('click', () => {
 document.querySelector('#leave-button').addEventListener('click', () => location.reload());
 document.querySelector('#pause-leave-button').addEventListener('click', () => location.reload());
 document.querySelector('#start-button').addEventListener('click', () => {
+  if (isMobile) requestLandscapeFromGesture();
   if (state.room) socket.emit('game:start', { code: state.room.code, sessionId });
 });
+document.querySelector('#rotate-button').addEventListener('click', requestLandscapeFromGesture);
 document.querySelector('#restart-button').addEventListener('click', () => {
   showScreen('#lobby');
   document.querySelector('#game').classList.add('hidden');
@@ -308,6 +316,7 @@ socket.on('game:start', ({ role, spawn, endAt }) => {
   document.querySelector('#game').classList.remove('hidden');
   document.querySelector('#mobile-controls').classList.toggle('hidden', !isMobile);
   document.querySelector('#attack-button').classList.toggle('hidden', role !== 'hunter');
+  updateOrientationPrompt();
   syncRemotePlayers(state.room);
   showScreen('#game');
   statusMessage(role === 'hunter' ? '도망자를 추격하세요' : '숲에 숨어 살아남으세요', 3000);
@@ -442,7 +451,7 @@ joystick.addEventListener('pointermove', e => {
   e.preventDefault();
   updateJoystick(e);
 });
-for (const eventName of ['pointerup', 'pointercancel']) joystick.addEventListener(eventName, () => {
+for (const eventName of ['pointerup', 'pointercancel', 'lostpointercapture']) joystick.addEventListener(eventName, () => {
   joystickPointer = null;
   movement.forward = movement.right = 0;
   knob.style.transform = 'translate(-50%, -50%)';
@@ -478,6 +487,35 @@ lookZone.addEventListener('pointermove', e => {
 });
 lookZone.addEventListener('pointerup', () => { lookPointer = null; });
 lookZone.addEventListener('pointercancel', () => { lookPointer = null; });
+
+function resetMobileInput() {
+  joystickPointer = null;
+  lookPointer = null;
+  movement.forward = 0;
+  movement.right = 0;
+  running = false;
+  crouching = false;
+  knob.style.transform = 'translate(-50%, -50%)';
+}
+
+function updateOrientationPrompt() {
+  const prompt = document.querySelector('#orientation-prompt');
+  const portrait = matchMedia('(orientation: portrait)').matches;
+  prompt.classList.toggle('hidden', !isMobile || !portrait || state.screen === 'menu');
+}
+
+async function requestLandscapeFromGesture() {
+  if (!isMobile || !screen.orientation?.lock) {
+    updateOrientationPrompt();
+    return;
+  }
+  try {
+    await screen.orientation.lock('landscape');
+  } catch {
+    statusMessage('자동 회전을 사용할 수 없습니다. 휴대폰 자동 회전을 켜고 가로로 돌려주세요.', 4000);
+  }
+  updateOrientationPrompt();
+}
 
 function blockedAt(x, z) {
   if (Math.abs(x) > 35 || Math.abs(z) > 35) return true;
@@ -577,16 +615,30 @@ function animate(now) {
   renderer.render(scene, camera);
 }
 
-addEventListener('resize', () => {
+function resizeGame() {
   renderer.setSize(innerWidth, innerHeight);
   camera.aspect = innerWidth / innerHeight;
   camera.updateProjectionMatrix();
   renderer.setPixelRatio(Math.min(devicePixelRatio, lowPower ? 1.15 : 1.7));
+  updateOrientationPrompt();
+}
+function handleOrientationChange() {
+  resetMobileInput();
+  requestAnimationFrame(resizeGame);
+  setTimeout(resizeGame, 120);
+}
+addEventListener('resize', resizeGame);
+addEventListener('orientationchange', handleOrientationChange);
+screen.orientation?.addEventListener?.('change', handleOrientationChange);
+window.visualViewport?.addEventListener('resize', resizeGame);
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') handleOrientationChange();
+  else resetMobileInput();
 });
+addEventListener('pageshow', handleOrientationChange);
 
 socket.on('connect', () => {
   if (state.room?.code) socket.emit('room:reconnect', { code: state.room.code, sessionId });
 });
 
-screen.orientation?.lock?.('landscape').catch(() => {});
 requestAnimationFrame(animate);

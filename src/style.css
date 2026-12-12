@@ -232,22 +232,23 @@ button:active { transform: scale(.96); }
 .ability { right: max(104px, env(safe-area-inset-right)); bottom: 32px; background: rgba(91,111,74,.72); }
 .attack { right: max(22px, env(safe-area-inset-right)); bottom: 196px; background: rgba(125,65,55,.78); }
 .camera-button { top: max(64px, calc(env(safe-area-inset-top) + 50px)); }
+.orientation-prompt {
+  position: fixed;
+  z-index: 30;
+  inset: 0;
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  gap: 16px;
+  padding: 24px;
+  background: rgba(8, 14, 10, .9);
+  text-align: center;
+}
+.orientation-prompt span { font-size: 19px; font-weight: 800; }
+.orientation-prompt button { min-width: 180px; padding: 0 16px; }
 
 @media (hover: hover) and (pointer: fine) {
   .mobile-controls { display: none !important; }
-}
-@media (orientation: portrait) {
-  #game::after {
-    content: "가로 화면으로 돌려주세요";
-    position: fixed;
-    z-index: 30;
-    left: 50%;
-    top: 50%;
-    transform: translate(-50%, -50%);
-    padding: 14px 18px;
-    border-radius: 12px;
-    background: rgba(8,14,10,.92);
-  }
 }
 @media (max-height: 430px) {
   .hud-top { top: 8px; }
