@@ -33,8 +33,13 @@ button { border: 0; cursor: pointer; }
   inset: 0;
   z-index: 20;
   display: grid;
-  place-items: center;
-  padding: 20px;
+  align-items: safe center;
+  justify-items: center;
+  padding: max(12px, env(safe-area-inset-top)) 20px max(12px, env(safe-area-inset-bottom));
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-y;
   background: radial-gradient(circle at 70% 30%, rgba(91, 122, 82, .28), transparent 35%), linear-gradient(145deg, #111d16, #080d0a);
 }
 .screen::before {
@@ -251,6 +256,14 @@ button:active { transform: scale(.96); }
   .mobile-controls { display: none !important; }
 }
 @media (max-height: 430px) {
+  .screen { align-items: start; padding-top: 10px; padding-bottom: 10px; }
+  .menu-card, .lobby-card, .result-card, .pause-card { margin-block: auto; }
+  .menu-card { padding: 18px 24px; }
+  .menu-card p { margin-bottom: 14px; }
+  label { gap: 5px; }
+  input { height: 44px; }
+  .primary, .secondary { height: 46px; }
+  h1 { font-size: 38px; }
   .hud-top { top: 8px; }
   .timer, .role-pill, .survivors { min-height: 36px; }
   .joystick { width: 112px; height: 112px; left: 18px; bottom: 16px; }
