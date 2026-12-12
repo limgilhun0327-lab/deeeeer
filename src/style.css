@@ -81,6 +81,7 @@ input:focus { border-color: #a4ba94; }
 }
 .primary { width: 100%; margin-top: 12px; background: #789168; }
 .secondary { background: #28352d; }
+.solo-button { width: 100%; margin-top: 8px; border: 1px solid rgba(203, 219, 192, .18); }
 button:active { transform: scale(.96); }
 .join-row { display: grid; grid-template-columns: 1fr 95px; gap: 8px; margin-top: 8px; }
 .join-row .secondary { margin-top: 0; }
@@ -98,6 +99,7 @@ button:active { transform: scale(.96); }
   background: rgba(255,255,255,.045);
 }
 .player-row b { color: #a6b79a; font-size: 12px; }
+.solo-note { margin: -5px 0 15px; color: #b7c8aa; font-size: 13px; line-height: 1.5; }
 .lobby-card > .secondary { width: 100%; margin-top: 8px; }
 
 .result-card { text-align: center; }

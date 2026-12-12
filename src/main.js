@@ -57,12 +57,14 @@ app.innerHTML = `
       <p>숲의 그림자 속에서 끝까지 숨거나 사냥하세요.</p>
       <label>닉네임<input id="name-input" maxlength="16" value="" placeholder="플레이어 이름" autocomplete="nickname"></label>
       <button id="create-button" class="primary">방 만들기</button>
+      <button id="solo-button" class="secondary solo-button">혼자 AI와 연습</button>
       <div class="join-row"><input id="code-input" maxlength="5" inputmode="numeric" placeholder="방 코드"><button id="join-button" class="secondary">참가</button></div>
     </div>
   </div>
   <div id="lobby" class="screen hidden">
     <div class="lobby-card">
       <div><div class="eyebrow">WAITING ROOM</div><h2>방 코드 <strong id="room-code"></strong></h2></div>
+      <p id="solo-note" class="solo-note hidden">AI 4명이 참가합니다. 시작하면 혼자서 사냥/생존을 연습할 수 있어요.</p>
       <div id="player-list" class="player-list"></div>
       <button id="start-button" class="primary hidden">게임 시작</button>
       <button id="leave-button" class="secondary">나가기</button>
@@ -180,6 +182,7 @@ function addCabin() {
 addCabin();
 
 const playerMeshes = new Map();
+const playerTargets = new Map();
 const keys = Object.create(null);
 const movement = { forward: 0, right: 0 };
 let crouching = false;
@@ -232,6 +235,11 @@ document.querySelector('#create-button').addEventListener('click', () => {
   if (!name) return statusMessage('닉네임을 입력하세요.');
   socket.emit('room:create', { name, sessionId });
 });
+document.querySelector('#solo-button').addEventListener('click', () => {
+  const name = document.querySelector('#name-input').value.trim();
+  if (!name) return statusMessage('닉네임을 입력하세요.');
+  socket.emit('room:create', { name, sessionId, solo: true });
+});
 document.querySelector('#join-button').addEventListener('click', () => {
   const name = document.querySelector('#name-input').value.trim();
   const code = document.querySelector('#code-input').value.trim();
@@ -254,10 +262,10 @@ socket.on('error', ({ message }) => statusMessage(message));
 socket.on('room:joined', room => {
   state.room = room;
   document.querySelector('#room-code').textContent = room.code;
-  const list = document.querySelector('#player-list');
-  list.innerHTML = room.players.map(p => `<div class="player-row"><span>${escapeHtml(p.name)}</span><b>${p.host ? '방장' : (p.role === 'hunter' ? '사냥꾼' : p.role === 'runner' ? '도망자' : '대기')}</b></div>`).join('');
+  updateLobbyPlayers(room);
   const me = room.players.find(p => p.id === sessionId);
   document.querySelector('#start-button').classList.toggle('hidden', !me?.host);
+  document.querySelector('#start-button').textContent = room.solo ? 'AI와 게임 시작' : '게임 시작';
   if (room.phase === 'lobby') showScreen('#lobby');
 });
 
@@ -265,15 +273,25 @@ socket.on('room:update', room => {
   state.room = room;
   if (room.phase === 'lobby') {
     document.querySelector('#room-code').textContent = room.code;
-    document.querySelector('#player-list').innerHTML = room.players.map(p => `<div class="player-row"><span>${escapeHtml(p.name)}</span><b>${p.host ? '방장' : '대기'}</b></div>`).join('');
+    updateLobbyPlayers(room);
     const me = room.players.find(p => p.id === sessionId);
     document.querySelector('#start-button').classList.toggle('hidden', !me?.host);
+    document.querySelector('#start-button').textContent = room.solo ? 'AI와 게임 시작' : '게임 시작';
   }
   if (room.phase === 'playing') {
     const survivors = room.players.filter(p => p.role === 'runner' && p.state === 'alive').length;
     document.querySelector('#survivors').textContent = `생존 ${survivors}`;
+    syncRemotePlayers(room);
   }
 });
+
+function updateLobbyPlayers(room) {
+  document.querySelector('#player-list').innerHTML = room.players.map(p =>
+    `<div class="player-row"><span>${escapeHtml(p.name)}</span><b>${p.host ? '방장' : (p.role === 'hunter' ? '사냥꾼' : p.role === 'runner' ? '도망자' : '대기')}</b></div>`
+  ).join('');
+  const note = document.querySelector('#solo-note');
+  if (note) note.classList.toggle('hidden', !room.solo);
+}
 
 socket.on('game:start', ({ role, spawn, endAt }) => {
   state.role = role;
@@ -289,6 +307,7 @@ socket.on('game:start', ({ role, spawn, endAt }) => {
   document.querySelector('#game').classList.remove('hidden');
   document.querySelector('#mobile-controls').classList.toggle('hidden', !isMobile);
   document.querySelector('#attack-button').classList.toggle('hidden', role !== 'hunter');
+  syncRemotePlayers(state.room);
   showScreen('#game');
   statusMessage(role === 'hunter' ? '도망자를 추격하세요' : '숲에 숨어 살아남으세요', 3000);
   canvas.requestPointerLock?.();
@@ -296,12 +315,33 @@ socket.on('game:start', ({ role, spawn, endAt }) => {
 
 socket.on('player:update', p => {
   let mesh = playerMeshes.get(p.id);
-  if (!mesh) mesh = playerMeshes.set(p.id, makeCharacter(state.room?.players.find(x => x.id === p.id)?.role || 'runner')).get(p.id);
-  mesh.position.set(p.x, p.y, p.z);
-  mesh.rotation.y = p.yaw;
+  const playerInfo = state.room?.players.find(x => x.id === p.id);
+  if (!mesh) {
+    mesh = makeCharacter(p.role || playerInfo?.role || 'runner');
+    playerMeshes.set(p.id, mesh);
+    mesh.position.set(p.x, p.y, p.z);
+  }
+  playerTargets.set(p.id, { position: new THREE.Vector3(p.x, p.y, p.z), yaw: p.yaw });
   const targetScale = p.crouching ? 0.72 : 1;
   mesh.scale.y += (targetScale - mesh.scale.y) * 0.15;
 });
+
+function syncRemotePlayers(room) {
+  for (const player of room.players) {
+    if (player.id === sessionId) continue;
+    let mesh = playerMeshes.get(player.id);
+    if (!mesh) {
+      mesh = makeCharacter(player.role || 'runner');
+      playerMeshes.set(player.id, mesh);
+      mesh.position.set(player.x, player.y, player.z);
+    }
+    mesh.visible = player.state === 'alive';
+    playerTargets.set(player.id, {
+      position: new THREE.Vector3(player.x, player.y, player.z),
+      yaw: player.yaw
+    });
+  }
+}
 
 socket.on('game:caught', ({ id }) => {
   if (id === sessionId) {
@@ -487,6 +527,13 @@ function animate(now) {
     selfMesh.visible = state.cameraMode === 'third' && state.role && !state.caught;
     selfMesh.position.set(self.x, self.y, self.z);
     selfMesh.rotation.y = yaw;
+  }
+  for (const [id, mesh] of playerMeshes) {
+    const target = playerTargets.get(id);
+    if (!target || !mesh.visible) continue;
+    mesh.position.lerp(target.position, 0.22);
+    const yawDelta = Math.atan2(Math.sin(target.yaw - mesh.rotation.y), Math.cos(target.yaw - mesh.rotation.y));
+    mesh.rotation.y += yawDelta * 0.22;
   }
 
   const target = new THREE.Vector3(self.x, self.y + (crouching ? 0.9 : 1.55), self.z);

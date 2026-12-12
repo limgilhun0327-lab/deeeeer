@@ -11,6 +11,7 @@ const io = new Server(server, { cors: { origin: '*' }, transports: ['websocket',
 const PORT = process.env.PORT || 3000;
 const MAX_PLAYERS = 5;
 const WORLD_SIZE = 72;
+const AI_TICK_MS = 100;
 
 app.use(express.json());
 
@@ -36,7 +37,8 @@ function publicPlayer(p) {
     y: p.y,
     yaw: p.yaw,
     crouching: p.crouching,
-    host: p.host
+    host: p.host,
+    bot: Boolean(p.bot)
   };
 }
 
@@ -44,6 +46,7 @@ function roomState(room) {
   return {
     code: room.code,
     phase: room.phase,
+    solo: room.solo,
     endAt: room.endAt,
     maxPlayers: MAX_PLAYERS,
     players: [...room.players.values()].map(publicPlayer)
@@ -55,10 +58,119 @@ function broadcast(room) {
 }
 
 function randomSpawn(role) {
-  if (role === 'hunter') return { x: 0, z: 24, y: 1.0 };
+  if (role === 'hunter') return { x: 0, z: 24, y: terrainHeight(0, 24) };
   const angle = Math.random() * Math.PI * 2;
   const radius = 12 + Math.random() * 24;
-  return { x: Math.cos(angle) * radius, z: Math.sin(angle) * radius - 8, y: 1.0 };
+  const x = Math.cos(angle) * radius;
+  const z = Math.sin(angle) * radius - 8;
+  return { x, z, y: terrainHeight(x, z) };
+}
+
+function terrainHeight(x, z) {
+  return 0.45 * Math.sin(x * 0.12) + 0.35 * Math.cos(z * 0.14) +
+    0.22 * Math.sin((x + z) * 0.24);
+}
+
+function addSoloBots(room) {
+  let botIndex = 1;
+  while (room.players.size < MAX_PLAYERS) {
+    const sessionId = `bot-${room.code}-${botIndex}`;
+    room.players.set(sessionId, {
+      sessionId,
+      name: `숲의 AI ${botIndex}`,
+      role: null,
+      state: 'alive',
+      x: 0,
+      z: 0,
+      y: 0,
+      yaw: 0,
+      crouching: false,
+      host: false,
+      connected: true,
+      bot: true,
+      wanderAngle: Math.random() * Math.PI * 2,
+      nextWanderAt: 0
+    });
+    botIndex++;
+  }
+}
+
+function tickBots(room, now) {
+  const dt = Math.min(0.25, Math.max(0.01, (now - (room.lastAiTick || now - AI_TICK_MS)) / 1000));
+  room.lastAiTick = now;
+  const players = [...room.players.values()];
+  const hunters = players.filter(p => p.role === 'hunter' && p.state === 'alive');
+  const runners = players.filter(p => p.role === 'runner' && p.state === 'alive');
+
+  for (const bot of players) {
+    if (!bot.bot || bot.state !== 'alive') continue;
+    let targetX = 0;
+    let targetZ = 0;
+    let speed = 2.7;
+
+    if (bot.role === 'hunter') {
+      const target = runners.reduce((nearest, runner) => {
+        const distance = Math.hypot(runner.x - bot.x, runner.z - bot.z);
+        return !nearest || distance < nearest.distance ? { player: runner, distance } : nearest;
+      }, null);
+      if (!target) continue;
+      const dx = target.player.x - bot.x;
+      const dz = target.player.z - bot.z;
+      const distance = Math.hypot(dx, dz);
+      if (distance <= 2.1 && now >= (bot.attackReadyAt || 0)) {
+        bot.attackReadyAt = now + 1800;
+        target.player.state = 'caught';
+        io.to(room.code).emit('game:caught', { id: target.player.sessionId, by: bot.sessionId });
+        broadcast(room);
+        continue;
+      }
+      if (distance > 0.01) {
+        targetX = dx / distance;
+        targetZ = dz / distance;
+      }
+      speed = 3.8;
+    } else {
+      const nearestHunter = hunters.reduce((nearest, hunter) => {
+        const dx = bot.x - hunter.x;
+        const dz = bot.z - hunter.z;
+        const distance = Math.hypot(dx, dz);
+        return !nearest || distance < nearest.distance ? { distance, dx, dz } : nearest;
+      }, null);
+      if (nearestHunter?.distance < 12 && nearestHunter.distance > 0.01) {
+        targetX = nearestHunter.dx / nearestHunter.distance;
+        targetZ = nearestHunter.dz / nearestHunter.distance;
+        speed = 3.1;
+      } else {
+        if (now >= bot.nextWanderAt) {
+          bot.wanderAngle += (Math.random() - 0.5) * 1.8;
+          bot.nextWanderAt = now + 1500 + Math.random() * 2500;
+        }
+        targetX = Math.cos(bot.wanderAngle);
+        targetZ = Math.sin(bot.wanderAngle);
+      }
+    }
+
+    const nextX = bot.x + targetX * speed * dt;
+    const nextZ = bot.z + targetZ * speed * dt;
+    if (Math.abs(nextX) <= WORLD_SIZE / 2 - 1) bot.x = nextX;
+    else bot.wanderAngle = Math.PI - bot.wanderAngle;
+    if (Math.abs(nextZ) <= WORLD_SIZE / 2 - 1) bot.z = nextZ;
+    else bot.wanderAngle = -bot.wanderAngle;
+    bot.y = terrainHeight(bot.x, bot.z);
+    if (Math.hypot(targetX, targetZ) > 0.01) bot.yaw = Math.atan2(-targetX, -targetZ);
+
+    io.to(room.code).volatile.emit('player:update', {
+      id: bot.sessionId,
+      role: bot.role,
+      x: bot.x,
+      z: bot.z,
+      y: bot.y,
+      yaw: bot.yaw,
+      crouching: bot.crouching,
+      moving: true,
+      running: speed > 3
+    });
+  }
 }
 
 function checkEnd(room) {
@@ -81,7 +193,7 @@ function getRoom(codeValue) {
 }
 
 io.on('connection', socket => {
-  socket.on('room:create', ({ name, sessionId }) => {
+  socket.on('room:create', ({ name, sessionId, solo = false }) => {
     if (!name?.trim()) return socket.emit('error', { message: '닉네임을 입력하세요.' });
     const roomCode = code();
     const player = {
@@ -99,7 +211,7 @@ io.on('connection', socket => {
       connected: true
     };
     socketSessions.set(player.sessionId, { socketId: socket.id, roomCode });
-    const room = { code: roomCode, phase: 'lobby', players: new Map([[player.sessionId, player]]), endAt: null, winner: null };
+    const room = { code: roomCode, phase: 'lobby', solo: Boolean(solo), players: new Map([[player.sessionId, player]]), endAt: null, winner: null };
     rooms.set(roomCode, room);
     socket.join(roomCode);
     socket.emit('room:joined', roomState(room));
@@ -108,6 +220,7 @@ io.on('connection', socket => {
   socket.on('room:join', ({ code: roomCode, name, sessionId }) => {
     const room = getRoom(roomCode);
     if (!room) return socket.emit('error', { message: '방을 찾을 수 없습니다.' });
+    if (room.solo) return socket.emit('error', { message: 'AI 연습 방에는 다른 플레이어가 참가할 수 없습니다.' });
     if (!name?.trim()) return socket.emit('error', { message: '닉네임을 입력하세요.' });
     if (room.phase !== 'lobby' && room.phase !== 'result') return socket.emit('error', { message: '진행 중인 방에는 참가할 수 없습니다.' });
     if (room.players.size >= MAX_PLAYERS) return socket.emit('error', { message: '방이 가득 찼습니다.' });
@@ -146,8 +259,9 @@ io.on('connection', socket => {
   socket.on('game:start', ({ code: roomCode, sessionId }) => {
     const room = getRoom(roomCode);
     const host = room?.players.get(sessionId);
-    if (!room || !host?.host) return;
+    if (!room || !host?.host || host.socketId !== socket.id) return;
     if (room.phase !== 'lobby' && room.phase !== 'result') return;
+    if (room.solo) addSoloBots(room);
     const players = [...room.players.values()];
     for (const p of players) {
       p.role = null;
@@ -163,14 +277,16 @@ io.on('connection', socket => {
     room.winner = null;
     broadcast(room);
     for (const p of players) {
-      io.to(p.socketId).emit('game:start', { role: p.role, spawn: { x: p.x, z: p.z, y: p.y }, endAt: room.endAt });
+      if (!p.bot) {
+        io.to(p.socketId).emit('game:start', { role: p.role, spawn: { x: p.x, z: p.z, y: p.y }, endAt: room.endAt });
+      }
     }
   });
 
   socket.on('player:update', ({ code: roomCode, sessionId, x, z, y, yaw, crouching, moving, running }) => {
     const room = getRoom(roomCode);
     const p = room?.players.get(sessionId);
-    if (!room || !p || p.state !== 'alive') return;
+    if (!room || !p || p.bot || p.socketId !== socket.id || p.state !== 'alive') return;
     if (!Number.isFinite(x) || !Number.isFinite(z) || !Number.isFinite(y) || !Number.isFinite(yaw)) return;
     p.x = Math.max(-WORLD_SIZE / 2, Math.min(WORLD_SIZE / 2, x));
     p.z = Math.max(-WORLD_SIZE / 2, Math.min(WORLD_SIZE / 2, z));
@@ -183,7 +299,7 @@ io.on('connection', socket => {
   socket.on('game:attack', ({ code: roomCode, sessionId }) => {
     const room = getRoom(roomCode);
     const hunter = room?.players.get(sessionId);
-    if (!room || room.phase !== 'playing' || hunter?.role !== 'hunter' || hunter.state !== 'alive') return;
+    if (!room || room.phase !== 'playing' || hunter?.role !== 'hunter' || hunter.state !== 'alive' || hunter.socketId !== socket.id) return;
     const now = Date.now();
     if (hunter.attackReadyAt && now < hunter.attackReadyAt) return;
     hunter.attackReadyAt = now + 1800;
@@ -208,7 +324,7 @@ io.on('connection', socket => {
   socket.on('game:ability', ({ code: roomCode, sessionId }) => {
     const room = getRoom(roomCode);
     const p = room?.players.get(sessionId);
-    if (!room || room.phase !== 'playing' || p?.state !== 'alive') return;
+    if (!room || room.phase !== 'playing' || p?.state !== 'alive' || p.bot || p.socketId !== socket.id) return;
     const now = Date.now();
     if (p.abilityReadyAt && now < p.abilityReadyAt) return;
     p.abilityReadyAt = now + (p.role === 'hunter' ? 15000 : 20000);
@@ -230,9 +346,12 @@ io.on('connection', socket => {
         if (room.players.size === 0) rooms.delete(room.code);
         else {
           if (p.host) {
-            const next = room.players.values().next().value;
+            const next = [...room.players.values()].find(player => !player.bot);
             if (next) {
               next.host = true;
+            } else {
+              rooms.delete(room.code);
+              return;
             }
           }
           broadcast(room);
@@ -246,9 +365,12 @@ io.on('connection', socket => {
 
 setInterval(() => {
   for (const room of rooms.values()) {
-    if (room.phase === 'playing') checkEnd(room);
+    if (room.phase === 'playing') {
+      tickBots(room, Date.now());
+      checkEnd(room);
+    }
   }
-}, 500);
+}, AI_TICK_MS);
 
 app.get('/api/health', (_req, res) => res.json({ ok: true, rooms: rooms.size }));
 
