@@ -192,6 +192,7 @@ let verticalVelocity = 0;
 let yaw = 0;
 let pitch = 0;
 let lastMoveSend = 0;
+let lastFrameTime = performance.now();
 
 function makeCharacter(role, isSelf = false) {
   const group = new THREE.Group();
@@ -431,11 +432,16 @@ const joystick = document.querySelector('#joystick');
 const knob = document.querySelector('#joystick-knob');
 let joystickPointer = null;
 joystick.addEventListener('pointerdown', e => {
+  e.preventDefault();
   joystickPointer = e.pointerId;
   joystick.setPointerCapture(e.pointerId);
   updateJoystick(e);
 });
-joystick.addEventListener('pointermove', e => { if (e.pointerId === joystickPointer) updateJoystick(e); });
+joystick.addEventListener('pointermove', e => {
+  if (e.pointerId !== joystickPointer) return;
+  e.preventDefault();
+  updateJoystick(e);
+});
 for (const eventName of ['pointerup', 'pointercancel']) joystick.addEventListener(eventName, () => {
   joystickPointer = null;
   movement.forward = movement.right = 0;
@@ -449,8 +455,8 @@ function updateJoystick(e) {
   const max = rect.width * 0.34;
   if (distance > max) { dx *= max / distance; dy *= max / distance; }
   knob.style.transform = `translate(calc(-50% + ${dx}px), calc(-50% + ${dy}px))`;
-  movement.right = dx / max;
-  movement.forward = -dy / max;
+  movement.right = THREE.MathUtils.clamp(dx / max, -1, 1);
+  movement.forward = THREE.MathUtils.clamp(-dy / max, -1, 1);
 }
 
 const lookZone = document.querySelector('#look-zone');
@@ -476,23 +482,29 @@ lookZone.addEventListener('pointercancel', () => { lookPointer = null; });
 function blockedAt(x, z) {
   if (Math.abs(x) > 35 || Math.abs(z) > 35) return true;
   for (const c of colliders) {
-    if (Math.hypot(x - c.x, z - c.z) < c.r + 0.38) return true;
+    const distance = Math.hypot(x - c.x, z - c.z);
+    if (distance < c.r + 0.38) {
+      const currentDistance = Math.hypot(self.x - c.x, self.z - c.z);
+      if (distance <= currentDistance) return true;
+    }
   }
   return false;
 }
 
 function animate(now) {
   requestAnimationFrame(animate);
+  const delta = Math.min(0.05, Math.max(0, (now - lastFrameTime) / 1000));
+  lastFrameTime = now;
   if (state.room?.phase === 'playing' && state.role && !state.caught) {
     let forward = (keys.KeyW ? 1 : 0) - (keys.KeyS ? 1 : 0) + movement.forward;
     let right = (keys.KeyD ? 1 : 0) - (keys.KeyA ? 1 : 0) + movement.right;
     const length = Math.hypot(forward, right);
     if (length > 1) { forward /= length; right /= length; }
-    running = running || keys.ShiftLeft || keys.ShiftRight;
-    const speed = crouching ? 1.55 : running ? 5.2 : 3.1;
+    const isRunning = running || keys.ShiftLeft || keys.ShiftRight;
+    const speed = crouching ? 1.55 : isRunning ? 5.2 : 3.1;
     const sin = Math.sin(yaw), cos = Math.cos(yaw);
-    const dx = (-sin * forward + cos * right) * speed / 60;
-    const dz = (-cos * forward - sin * right) * speed / 60;
+    const dx = (-sin * forward + cos * right) * speed * delta;
+    const dz = (-cos * forward - sin * right) * speed * delta;
     const nx = self.x + dx;
     const nz = self.z + dz;
     if (!blockedAt(nx, self.z)) self.x = nx;
@@ -502,8 +514,8 @@ function animate(now) {
       verticalVelocity = 5.2;
       jumping = false;
     }
-    verticalVelocity -= 12 / 60;
-    self.y += verticalVelocity / 60;
+    verticalVelocity -= 12 * delta;
+    self.y += verticalVelocity * delta;
     if (self.y < groundY) { self.y = groundY; verticalVelocity = 0; }
     self.yaw = yaw;
 
@@ -517,7 +529,7 @@ function animate(now) {
         yaw,
         crouching,
         moving: length > 0.08,
-        running
+        running: isRunning
       });
       lastMoveSend = now;
     }

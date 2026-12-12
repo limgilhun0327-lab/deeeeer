@@ -58,18 +58,55 @@ function broadcast(room) {
 }
 
 function randomSpawn(role) {
-  if (role === 'hunter') return { x: 0, z: 24, y: terrainHeight(0, 24) };
-  const angle = Math.random() * Math.PI * 2;
-  const radius = 12 + Math.random() * 24;
-  const x = Math.cos(angle) * radius;
-  const z = Math.sin(angle) * radius - 8;
-  return { x, z, y: terrainHeight(x, z) };
+  for (let attempt = 0; attempt < 160; attempt++) {
+    const x = role === 'hunter' ? (Math.random() - 0.5) * 24 : (Math.random() - 0.5) * 60;
+    const z = role === 'hunter' ? 14 + Math.random() * 16 : (Math.random() - 0.5) * 60;
+    if (isSpawnSafe(x, z)) return { x, z, y: terrainHeight(x, z) };
+  }
+
+  for (let x = -30; x <= 30; x += 3) {
+    for (let z = -30; z <= 30; z += 3) {
+      if (isSpawnSafe(x, z)) return { x, z, y: terrainHeight(x, z) };
+    }
+  }
+  return { x: 0, z: 0, y: terrainHeight(0, 0) };
 }
 
 function terrainHeight(x, z) {
   return 0.45 * Math.sin(x * 0.12) + 0.35 * Math.cos(z * 0.14) +
     0.22 * Math.sin((x + z) * 0.24);
 }
+
+function isSpawnSafe(x, z) {
+  if (Math.abs(x) > 33 || Math.abs(z) > 33 || Math.hypot(x - 23, z - 12) < 9.5) return false;
+  return !SPAWN_OBSTACLES.some(obstacle =>
+    Math.hypot(x - obstacle.x, z - obstacle.z) < obstacle.radius + 1
+  );
+}
+
+function getSpawnObstacles() {
+  let seed = 71;
+  const random = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+  const obstacles = [];
+  for (let i = 0; i < 125; i++) {
+    const x = (random() - 0.5) * 68;
+    const z = (random() - 0.5) * 68;
+    if (Math.hypot(x, z) < 9 || (Math.abs(x - 23) < 9 && Math.abs(z - 12) < 9) ||
+      (Math.abs(x + 18) < 7 && Math.abs(z - 5) < 7)) continue;
+    const scale = 0.75 + random() * 0.75;
+    obstacles.push({ x, z, radius: 0.55 * scale });
+  }
+  for (const [x, z, size] of [[-10, -22, 1.4], [9, 19, 1], [-28, 10, 1.2], [27, -18, 1.5]]) {
+    obstacles.push({ x, z, radius: size * 0.75 });
+  }
+  obstacles.push({ x: -18, z: 5, radius: 4.2 });
+  return obstacles;
+}
+
+const SPAWN_OBSTACLES = getSpawnObstacles();
 
 function addSoloBots(room) {
   let botIndex = 1;
