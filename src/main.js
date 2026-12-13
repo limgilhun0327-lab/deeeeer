@@ -440,62 +440,88 @@ document.querySelector('#run-button').addEventListener('pointercancel', () => { 
 const joystick = document.querySelector('#joystick');
 const knob = document.querySelector('#joystick-knob');
 let joystickPointer = null;
-joystick.addEventListener('pointerdown', e => {
+let joystickOrigin = null;
+let cameraPointer = null;
+let cameraLast = null;
+
+canvas.addEventListener('pointerdown', e => {
+  if (!isMobile || !state.role || state.caught) return;
   e.preventDefault();
-  joystickPointer = e.pointerId;
-  joystick.setPointerCapture(e.pointerId);
-  updateJoystick(e);
-});
-joystick.addEventListener('pointermove', e => {
-  if (e.pointerId !== joystickPointer) return;
-  e.preventDefault();
-  updateJoystick(e);
-});
-for (const eventName of ['pointerup', 'pointercancel', 'lostpointercapture']) joystick.addEventListener(eventName, () => {
+  canvas.setPointerCapture?.(e.pointerId);
+
+  if (e.clientX < innerWidth * 0.5 && joystickPointer === null) {
+    joystickPointer = e.pointerId;
+    joystickOrigin = { x: e.clientX, y: e.clientY };
+    const radius = joystick.offsetWidth / 2;
+    joystick.style.left = `${e.clientX - radius}px`;
+    joystick.style.top = `${e.clientY - radius}px`;
+    joystick.style.bottom = 'auto';
+    updateJoystick(e);
+  } else if (e.clientX >= innerWidth * 0.5 && cameraPointer === null) {
+    cameraPointer = e.pointerId;
+    cameraLast = { x: e.clientX, y: e.clientY };
+  }
+}, { passive: false });
+
+function releaseJoystick(pointerId) {
+  if (pointerId !== joystickPointer) return;
   joystickPointer = null;
+  joystickOrigin = null;
   movement.forward = movement.right = 0;
   knob.style.transform = 'translate(-50%, -50%)';
+  joystick.style.left = '';
+  joystick.style.top = '';
+  joystick.style.bottom = '';
+}
+window.addEventListener('pointermove', e => {
+  if (e.pointerId === joystickPointer) {
+    e.preventDefault();
+    updateJoystick(e);
+    return;
+  }
+  if (e.pointerId === cameraPointer) {
+    e.preventDefault();
+    const dx = e.clientX - cameraLast.x;
+    const dy = e.clientY - cameraLast.y;
+    cameraLast = { x: e.clientX, y: e.clientY };
+    yaw -= dx * 0.006;
+    pitch = THREE.MathUtils.clamp(pitch - dy * 0.006, -1.25, 1.25);
+  }
 });
+for (const eventName of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+  window.addEventListener(eventName, e => {
+    releaseJoystick(e.pointerId);
+    if (e.pointerId === cameraPointer) {
+      cameraPointer = null;
+      cameraLast = null;
+    }
+  });
+}
 function updateJoystick(e) {
-  const rect = joystick.getBoundingClientRect();
-  let dx = e.clientX - (rect.left + rect.width / 2);
-  let dy = e.clientY - (rect.top + rect.height / 2);
+  if (!joystickOrigin) return;
+  let dx = e.clientX - joystickOrigin.x;
+  let dy = e.clientY - joystickOrigin.y;
   const distance = Math.hypot(dx, dy);
-  const max = rect.width * 0.34;
+  const max = 60;
   if (distance > max) { dx *= max / distance; dy *= max / distance; }
   knob.style.transform = `translate(calc(-50% + ${dx}px), calc(-50% + ${dy}px))`;
   movement.right = THREE.MathUtils.clamp(dx / max, -1, 1);
   movement.forward = THREE.MathUtils.clamp(-dy / max, -1, 1);
 }
 
-const lookZone = document.querySelector('#look-zone');
-let lookPointer = null;
-let lookLast = null;
-lookZone.addEventListener('pointerdown', e => {
-  lookPointer = e.pointerId;
-  lookLast = { x: e.clientX, y: e.clientY };
-  lookZone.setPointerCapture(e.pointerId);
-});
-lookZone.addEventListener('pointermove', e => {
-  if (e.pointerId !== lookPointer) return;
-  const dx = e.clientX - lookLast.x;
-  const dy = e.clientY - lookLast.y;
-  lookLast = { x: e.clientX, y: e.clientY };
-  yaw -= dx * 0.006;
-  pitch -= dy * 0.006;
-  pitch = Math.max(-1.25, Math.min(1.25, pitch));
-});
-lookZone.addEventListener('pointerup', () => { lookPointer = null; });
-lookZone.addEventListener('pointercancel', () => { lookPointer = null; });
-
 function resetMobileInput() {
   joystickPointer = null;
-  lookPointer = null;
+  joystickOrigin = null;
+  cameraPointer = null;
+  cameraLast = null;
   movement.forward = 0;
   movement.right = 0;
   running = false;
   crouching = false;
   knob.style.transform = 'translate(-50%, -50%)';
+  joystick.style.left = '';
+  joystick.style.top = '';
+  joystick.style.bottom = '';
 }
 
 function updateOrientationPrompt() {
